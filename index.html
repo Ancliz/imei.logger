@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>IMEI Logger</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"/>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600&display=swap" rel="stylesheet"/>
+  <link href="styles.css" rel="stylesheet"/>
+</head>
+
+<body>
+
+<div class="app-wrapper">
+
+  <header class="app-header">
+    <div>
+      <div class="app-title">imei<span>.</span>logger</div>
+      <div class="app-date" id="today-date"></div>
+    </div>
+    <div class="header-controls">
+      <button class="layout-btn" id="layout-btn" title="Toggle layout">
+        <span id="layout-icon">⇔</span>
+      </button>
+      <div class="theme-switcher">
+        <button class="theme-btn" data-theme-val="light"  onclick="setTheme('light')">Light</button>
+        <button class="theme-btn active" data-theme-val="dark" onclick="setTheme('dark')">Dark</button>
+        <button class="theme-btn" data-theme-val="win98"  onclick="setTheme('win98')">Win98</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="panels-container" id="panels-container">
+  <section class="panel" id="form-panel">
+    <div class="panel-title">New Entry</div>
+
+    <form id="entry-form" novalidate>
+      <div class="form-grid">
+
+        <div class="form-group">
+          <label for="imei">IMEI <span class="required-star">*</span></label>
+          <input
+            type="text"
+            id="imei"
+            name="imei"
+            inputmode="numeric"
+            pattern="\d{15}"
+            maxlength="15"
+            placeholder="15-digit IMEI"
+            autocomplete="off"
+            required
+		  />
+        </div>
+
+        <div class="form-group">
+          <label for="sku">SKU <span class="required-star">*</span></label>
+          <input type="number" id="sku" name="sku" placeholder="0" min="0" autocomplete="off" required/>
+        </div>
+
+        <div class="form-group">
+          <label for="tdc">TDC <span class="required-star">*</span></label>
+          <input type="number" id="tdc" name="tdc" placeholder="0" min="0" autocomplete="off" required/>
+        </div>
+
+        <div class="form-group">
+          <label for="reason">Reason <span class="required-star">*</span></label>
+          <div class="select-wrapper">
+            <select id="reason" name="reason" required>
+              <option value="" disabled selected>Select reason…</option>
+              <option value="Outright">Outright</option>
+              <option value="Contract">Contract</option>
+              <option value="Online">Online</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="model">Model <span class="optional-tag">(optional)</span></label>
+          <input type="text" id="model" name="model" placeholder="e.g. iPhone 15 Pro" autocomplete="off"/>
+        </div>
+
+        <div class="form-group">
+          <label for="storage">Storage GB <span class="optional-tag">(optional)</span></label>
+          <input type="number" id="storage" name="storage" placeholder="e.g. 256" min="0" autocomplete="off"/>
+        </div>
+
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary" id="save-btn">＋ Save Entry</button>
+        <button type="button" class="btn btn-ghost" id="clear-btn">Clear</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <div class="panel-title" id="entries-panel-title">Today's Entries</div>
+
+    <div class="entries-header">
+      <div class="entries-count">
+        <strong id="entry-count">0</strong> records for <span id="entries-date-label"></span>
+      </div>
+      <div class="date-filter" id="date-filter">
+        <label for="filter-from">From</label>
+        <input type="date" id="filter-from" name="filter-from"/>
+        <label for="filter-to">To</label>
+        <input type="date" id="filter-to" name="filter-to"/>
+        <button class="btn btn-ghost btn-sm" id="filter-apply-btn">Apply</button>
+        <button class="btn btn-ghost btn-sm" id="filter-reset-btn">Today</button>
+		<button class="btn btn-ghost btn-sm" id="export-range-btn">Export</button>
+      </div>
+    </div>
+
+    <div class="entries-table-wrapper">
+      <table id="entries-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>TDC</th>
+            <th>IMEI</th>
+            <th>SKU</th>
+            <th>Model</th>
+            <th>Storage</th>
+            <th>Reason</th>
+            <th>Time</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="entries-body"></tbody>
+      </table>
+
+      <div class="empty-state" id="empty-state">
+        <span class="empty-icon">📋</span>
+      </div>
+    </div>
+  </section>
+
+  </div>
+
+</div>
+
+<div id="toast-container"></div>
+
+<!-- Common shared utility inlined (util.js) -->
+<script>
+function today() {
+	return new Date().toLocaleDateString("en-CA");
+}
+</script>
+
+
+<!-- Local Databcase inlined (localdb.js) -->
+<script>
+/**
+ * localdb.js — IndexedDB persistence layer
+ *
+ * Implements the DB interface expected by app.js:
+ *   DB.add(record)   		→ { ok, id?, error? }
+ *   DB.delete(imei)    	→ { ok, error? }
+ *   DB.queryByDateRange()  → Record[]
+ *
+ * Schema
+ * ──────
+ * Database : "IMEILoggerDB"  (version 2)
+ * Store    : "signouts"
+ *   keyPath       : "imei"
+ *   index "byDate": "date"  (YYYY-MM-DD string, for fast daily queries)
+ */
+
+"use strict";
+
+const DB_NAME    = "IMEILoggerDB";
+const DB_VERSION = 2;
+const STORE      = "signouts";
+
+/** Cached DB connection promise — opened once, reused everywhere. */
+let _dbPromise = null;
+
+/**
+ * Opens (or returns the cached) IndexedDB connection.
+ * @returns {Promise<IDBDatabase>}
+ */
+function openDB() {
+	if(_dbPromise) return _dbPromise;
+
+	_dbPromise = new Promise((resolve, reject) => {
+		const req = indexedDB.open(DB_NAME, DB_VERSION);
+
+		req.onupgradeneeded = (event) => {
+			const db = /** @type {IDBDatabase} */ (event.target.result);
+			const tx = /** @type {IDBTransaction} */ (event.target.transaction);
+			const old = event.oldVersion;
+
+			// v1 -> v2: preserve existing records while changing primary key to imei
+			if(old < 2) {
+				if(db.objectStoreNames.contains(STORE)) {
+					const oldStore = tx.objectStore(STORE);
+					const getAllReq = oldStore.getAll();
+
+					getAllReq.onsuccess = () => {
+						const oldRecords = getAllReq.result;
+
+						if(!Array.isArray(oldRecords)) {
+							throw new Error("DB migration failed: expected array from getAll()");
+						}
+            
+						db.deleteObjectStore(STORE);
+
+						const newStore = db.createObjectStore(STORE, {
+							keyPath: "imei",
+						});
+
+						newStore.createIndex("byDate", "date", { unique: false });
+
+						for(const rec of oldRecords) {
+							const migrated = {
+								...rec,
+								date: rec.date || (rec.savedAt ? rec.savedAt.slice(0, 10) : today()),
+							};
+
+							// old auto-increment id is no longer valid once imei is the primary key
+							delete migrated.id;
+
+							// only restore valid records
+							if(migrated.imei) {
+								newStore.put(migrated);
+							}
+						}
+					};
+
+					getAllReq.onerror = () => {
+						console.error("[DB migration] Failed to read old records:", getAllReq.error);
+					};
+				} else {
+					const store = db.createObjectStore(STORE, {
+						keyPath: "imei",
+					});
+					store.createIndex("byDate", "date", { unique: false });
+				}
+			}
+		};
+
+		req.onsuccess = (event) => resolve(/** @type {IDBDatabase} */ (event.target.result));
+		req.onerror = () => {
+			_dbPromise = null;
+			reject(new Error(`IndexedDB open failed: ${req.error?.message}`));
+		};
+	});
+
+	return _dbPromise;
+}
+
+/**
+ * Wraps an IDBRequest in a Promise.
+ * @template T
+ * @param {IDBRequest<T>} req
+ * @returns {Promise<T>}
+ */
+function promisify(req) {
+	return new Promise((resolve, reject) => {
+		req.onsuccess = () => resolve(req.result);
+		req.onerror   = () => reject(req.error);
+	});
+}
+
+// ─── DB INTERFACE ─────────────────────────────────────────────────────────────
+
+const DB = {
+
+	/**
+	 * Persist a new record.
+	 * Automatically stamps a `date` field (YYYY-MM-DD) used by the byDate index.
+	 *
+	 * @param {Omit<import('./app.js').Record, 'id'>} record
+	 * @returns {Promise<{ ok: boolean, id?: number, error?: string }>}
+	 */
+	async add(record) {
+		try {
+			const db    = await openDB();
+			const tx    = db.transaction(STORE, "readwrite");
+			const store = tx.objectStore(STORE);
+
+			const entry = { ...record, date: today() };
+
+			await promisify(store.add(entry));
+			await new Promise((res, rej) => {
+				tx.oncomplete = res;
+				tx.onerror    = () => rej(tx.error);
+			});
+
+			return { ok: true, id: record.imei };
+		} catch(error) {
+			console.error("[DB.save]", error);
+			const isDupe = error.name === "ConstraintError";
+			return {
+				ok: false,
+				error: isDupe ? `IMEI ${record.imei} already exists.` : (error.message ?? "Failed to save record."),
+			};
+		}
+	},
+
+	/**
+	 * @param {string} imei
+	 * @returns {Promise<{ ok: boolean, error?: string }>}
+	 */
+	async delete(imei) {
+		try {
+			const db    = await openDB();
+			const tx    = db.transaction(STORE, "readwrite");
+			const store = tx.objectStore(STORE);
+
+			await promisify(store.delete(imei));
+			await new Promise((res, rej) => {
+				tx.oncomplete = res;
+				tx.onerror    = () => rej(tx.error);
+			});
+
+			return { ok: true };
+		} catch(error) {
+			console.error("[DB.delete]", error);
+			return { ok: false, error: error.message ?? "Failed to delete record." };
+		}
+	},
+
+	/**
+	 * @returns {Promise<Array<Record & { id: number }>>}
+	 */
+	async queryByDateRange(from, to) {
+		try {
+		const db = await openDB();
+		const tx = db.transaction(STORE, "readonly");
+		const index = tx.objectStore(STORE).index("byDate");
+
+		// default to today if unset
+		if(!from || !to) {
+			const t = today();
+			from = t;
+			to = t;
+		}
+
+		const records = await promisify(index.getAll(IDBKeyRange.bound(from, to)));
+		records.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+
+		return records;
+		} catch(error) {
+			console.error("[DB.loadByDateRange]", error);
+		return [];
+		}
+	},
+};
+</script>
+
+<!-- Logger core inlined (app.js) -->
+<script>
+/**
+ * app.js — Frontend for IMEI logger
+ *
+ * ARCHITECTURE OVERVIEW
+ * ─────────────────────
+ * This file handles all UI concerns:
+ *   - Form validation & submission
+ *   - Rendering the entries table
+ *   - Theme switching & persistence
+ *   - Toast notifications
+ *
+ * The Record shape this UI produces / consumes:
+ * {
+ *   id:       string | number   (assigned by your DB layer)
+ *   imei:     string            (15-digit)
+ *   sku:      number
+ *   tdc:      number
+ *   model:    string | null
+ *   storage:  number | null
+ *   reason:   'Outright' | 'Contract' | 'Online'
+ *   savedAt:  string            (ISO timestamp, set at save time)
+ * }
+ */
+
+"use strict";
+
+const VERSION = "2.0.1";
+const THEMES     = ["light", "dark", "win98"];
+const THEME_KEY  = "app_theme";
+const LAYOUT_KEY = "app_layout";
+const IMEI_REGEX = /^\d{15}$/;
+
+/** Currently displayed range */
+let filterFrom = today();
+let filterTo   = filterFrom;
+
+/** In-memory list of today's entries (mirrors DB) */
+let entries = [];
+
+const form          = /** @type {HTMLFormElement}  */ (document.getElementById("entry-form"));
+const saveBtn       = /** @type {HTMLButtonElement} */ (document.getElementById("save-btn"));
+const clearBtn      = /** @type {HTMLButtonElement} */ (document.getElementById("clear-btn"));
+const entriesBody   = /** @type {HTMLTableSectionElement} */ (document.getElementById("entries-body"));
+const emptyState    = /** @type {HTMLElement} */ (document.getElementById("empty-state"));
+const entryCount    = /** @type {HTMLElement} */ (document.getElementById("entry-count"));
+const todayDate     = /** @type {HTMLElement} */ (document.getElementById("today-date"));
+const entriesLabel  = /** @type {HTMLElement} */ (document.getElementById("entries-date-label"));
+const toastContainer = /** @type {HTMLElement} */ (document.getElementById("toast-container"));
+
+(async function init() {
+	document.title = `IMEI Logger v${VERSION}`;
+  	document.querySelectorAll(".app-title").forEach(el => {
+    	el.innerHTML = `imei<span>.</span>logger v${VERSION}`;
+  	});
+
+	renderDate();
+	initTheme();
+	initLayout();
+	attachListeners();
+
+	document.getElementById("filter-from").value = filterFrom;
+	document.getElementById("filter-to").value = filterFrom;
+	await loadEntries();
+})();
+
+
+function attachListeners() {
+	document.getElementById("filter-apply-btn").addEventListener("click", applyDateFilter);
+    document.getElementById("filter-reset-btn").addEventListener("click", resetDateFilter);
+	form.addEventListener("submit", formSubmit);
+
+	clearBtn.addEventListener("click", () => {
+		clearForm();
+	});
+
+	document.getElementById("export-range-btn").addEventListener("click", event => {
+		exportRange(value("filter-from"), value("filter-to"));
+	});
+
+	document.getElementById("layout-btn").addEventListener("click", event => {
+		const current = document.getElementById("panels-container").dataset.layout || "vertical";
+		applyLayout(current === "vertical" ? "horizontal" : "vertical");
+	});
+}
+
+function renderDate() {
+	const now = new Date();
+	const fmt = now.toLocaleDateString(undefined, {
+		weekday: "long", year: "numeric", month: "long", day: "numeric"
+	});
+	todayDate.textContent = fmt;
+}
+
+function formatTime(isoString) {
+	return new Date(isoString).toLocaleTimeString(undefined, {
+		hour: "2-digit", minute: "2-digit", second: "2-digit"
+	});
+}
+
+// ─── THEME ────────────────────────────────────────────────────────────────────
+
+function initTheme() {
+	const saved = localStorage.getItem(THEME_KEY) || "dark";
+	applyTheme(saved, false);
+}
+
+/**
+ * @param {string} theme
+ * @param {boolean} [save=true]
+ */
+function setTheme(theme, save = true) {
+	applyTheme(theme, save);
+}
+
+function applyTheme(theme, save = true) {
+	if(!THEMES.includes(theme)) return;
+	document.documentElement.setAttribute("data-theme", theme);
+	if(save) localStorage.setItem(THEME_KEY, theme);
+
+	document.querySelectorAll(".theme-btn").forEach(btn => {
+		btn.classList.toggle("active", btn.dataset.themeVal === theme);
+	});
+}
+
+// ─── LAYOUT TOGGLE ────────────────────────────────────────────────────────────
+
+function initLayout() {
+	const saved = localStorage.getItem(LAYOUT_KEY) || "vertical";
+	applyLayout(saved, false);
+}
+
+function applyLayout(layout, save = true) {
+	const container = document.getElementById("panels-container");
+	const icon      = document.getElementById("layout-icon");
+	container.dataset.layout = layout;
+	if(icon) icon.textContent = layout === "horizontal" ? "⇕" : "⇔";
+	if(save) localStorage.setItem(LAYOUT_KEY, layout);
+}
+
+// ─── FORM HANDLING ────────────────────────────────────────────────────────────
+
+async function formSubmit(event) {
+	event.preventDefault();
+	if(!validateForm()) return;
+
+	const record = buildRecord();
+	setSaving(true);
+
+	const result = await DB.add(record);
+
+	if(result.ok) {
+		entries.push({ ...record, id: result.id });
+		renderEntries();
+		clearForm();
+		toast("Entry saved.", "success");
+	} else {
+		toast(result.error || "Failed to save entry.", "error");
+	}
+
+	setSaving(false);
+
+}
+
+function validateForm() {
+	const imei = value("imei");
+
+	if(!imei || !IMEI_REGEX.test(imei)) {
+		toast("IMEI must be exactly 15 digits.", "error");
+		document.getElementById("imei").focus();
+		return false;
+	}
+
+	if(!value("tdc")) {
+		toast("TDC is required.", "error");
+		document.getElementById("tdc").focus();
+		return false;
+	}
+
+	if(!value("sku")) {
+		toast("SKU is required.", "error");
+		document.getElementById("sku").focus();
+		return false;
+	}
+
+	if(!value("reason")) {
+		toast("Please select a Reason.", "error");
+		document.getElementById("reason").focus();
+		return false;
+	}
+
+	return true;
+}
+
+/** Reads the form fields and returns a record object (no id yet). */
+function buildRecord() {
+	return {
+		imei:	 value("imei"),
+		sku:	 parseFloat(value("sku")),
+		tdc:	 parseFloat(value("tdc")),
+		model:	 value("model")	 || null,
+		storage: value("storage") ? parseFloat(value("storage")) : null,
+		reason:	 value("reason"),
+		savedAt: new Date().toISOString(),
+	};
+}
+
+function clearForm() {
+	form.reset();
+	document.getElementById("imei").focus();
+}
+
+function setSaving(isSaving) {
+	saveBtn.disabled	= isSaving;
+	saveBtn.textContent = isSaving ? "Saving…" : "＋ Save Entry";
+}
+
+async function exportRange(from, to) {
+  try {
+    const records = await DB.queryByDateRange(from, to);
+
+    const blob = new Blob(
+      [JSON.stringify(records, null, 2)],
+      { type: "application/json" }
+    );
+
+    const url = URL.createObjectURL(blob);
+
+    const a = document.createElement("a");
+    a.href = url;
+	a.download = from === to ? `imei-${from}.json` : `imei-${from}_to_${to}.json`;
+    a.click();
+	a.remove();
+    URL.revokeObjectURL(url);
+
+  } catch(error) {
+    console.error("Export failed:", error);
+  }
+}
+
+// ─── LOAD & RENDER ────────────────────────────────────────────────────────────
+
+async function loadEntries() {
+  const from = filterFrom || today();
+  const to   = filterTo   || today();
+
+  const result = await DB.queryByDateRange(from, to);
+  entries = Array.isArray(result) ? result : [];
+
+  updateEntriesLabel(from, to);
+  renderEntries();
+}
+
+function updateEntriesLabel(from, to) {
+	const fmt = (iso) => new Date(iso + "T00:00:00").toLocaleDateString(undefined, {
+		weekday: "short", year: "numeric", month: "short", day: "numeric"
+	});
+
+	const panelTitle = document.getElementById("entries-panel-title");
+	const isSingleDay = from === to;
+	const isToday = from === today();
+
+	entriesLabel.textContent = isSingleDay ? fmt(from) : `${fmt(from)} → ${fmt(to)}`;
+
+	if(panelTitle) {
+		panelTitle.textContent = isSingleDay
+			? (isToday ? "Today's Entries" : `Entries — ${fmt(from)}`)
+			: "Entries";
+	}
+}
+
+function applyDateFilter() {
+	const from = value("filter-from");
+	const to   = value("filter-to");
+	if(!from && !to) { resetDateFilter(); return; }
+
+	// Default missing bound to the other
+	filterFrom = from || to;
+	filterTo   = to   || from;
+	if(filterFrom > filterTo) [filterFrom, filterTo] = [filterTo, filterFrom];
+	loadEntries();
+}
+
+function resetDateFilter() {
+  const t = today();
+  document.getElementById("filter-from").value = t;
+  document.getElementById("filter-to").value = t;
+  filterFrom = t;
+  filterTo = t;
+  loadEntries();
+}
+
+function renderEntries() {
+	entriesBody.innerHTML = "";
+	entryCount.textContent = String(entries.length);
+
+	if(entries.length === 0) {
+		emptyState.style.display = "block";
+		return;
+	}
+
+	emptyState.style.display = "none";
+
+	entries.forEach((rec, idx) => {
+		const tr = document.createElement("tr");
+		tr.dataset.id = rec.imei;
+		tr.innerHTML = `
+			<td class="mono">${idx + 1}</td>
+			<td class="mono">${rec.tdc}</td>
+			<td class="mono">${escHtml(rec.imei)}</td>
+			<td class="mono">${rec.sku}</td>
+			<td>${rec.model	 ? escHtml(rec.model)  					 : '<span class="text-muted">—</span>'}</td>
+			<td>${rec.storage ? escHtml(String(rec.storage)) + ' GB' : '<span class="text-muted">—</span>'}</td>
+			<td><span class="reason-tag">${escHtml(rec.reason)}</span></td>
+			<td class="mono">${formatTime(rec.savedAt)}</td>
+			<td>
+				<button
+					class="btn btn-danger"
+					aria-label="Delete entry"
+					data-id="${escHtml(rec.imei)}"
+				>✕ Delete</button>
+			</td>
+		`;
+		entriesBody.appendChild(tr);
+	});
+}
+
+// Event delegation for delete buttons
+entriesBody.addEventListener("click", async (event) => {
+	const btn = /** @type {HTMLElement} */ (event.target).closest(".btn-danger");
+	if(!btn) return;
+
+	const id = btn.dataset.id;
+	if(!id) return;
+
+	const confirmed = confirm("Delete this entry?");
+	if(!confirmed) return;
+
+	const result = await DB.delete(id);
+
+	if(result.ok) {
+		entries = entries.filter(r => r.imei !== id);
+		renderEntries();
+		toast("Entry deleted.", "success");
+	} else {
+		toast(result.error || "Failed to delete entry.", "error");
+	}
+});
+
+// ─── TOAST ───────────────────────────────────────────────────────────────────
+
+/**
+ * @param {string} message
+ * @param {'success'|'error'} [type='success']
+ * @param {number} [duration=3000]
+ */
+function toast(message, type = "success", duration = 3000) {
+	const el = document.createElement("div");
+	el.className = `toast ${type}`;
+	el.innerHTML = `<span class="toast-dot"></span>${escHtml(message)}`;
+	toastContainer.appendChild(el);
+	setTimeout(() => el.remove(), duration);
+}
+
+// ─── UTILITIES ──────────────────────────────────────────────────────────────
+
+/** @param {string} id */
+function value(id) {
+	return (/** @type {HTMLInputElement} */ (document.getElementById(id)))?.value?.trim() ?? "";
+}
+
+/** Minimal HTML escaping to prevent XSS in rendered records */
+function escHtml(str) {
+	return String(str)
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;");
+}
+</script>
+</body>
+</html>
