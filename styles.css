@@ -499,6 +499,45 @@ td.mono {
   font-size: 10px !important;
 }
 
+.status-tag {
+  display: inline-block;
+  min-width: 60px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  text-align: center;
+}
+
+.status-tag-active {
+  background: color-mix(in srgb, var(--success) 18%, transparent);
+  color: var(--success);
+}
+
+.status-tag-voided {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  color: var(--danger);
+}
+
+[data-theme="win98"] .status-tag {
+  border-radius: 0;
+  border: 1px solid currentColor;
+  background: var(--bg-panel);
+  font-size: 10px !important;
+}
+
+[data-theme="win98"] tr.entry-voided td {
+  background: #b7b7b7;
+  color: #4a4a4a;
+}
+
+[data-theme="win98"] tr.entry-voided .reason-tag,
+[data-theme="win98"] tr.entry-voided .status-tag {
+  filter: grayscale(0.35);
+}
+
 .text-muted { color: var(--text-muted); font-style: italic; }
 
 /* Empty state */

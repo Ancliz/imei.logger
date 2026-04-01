@@ -124,6 +124,7 @@
             <th>Storage</th>
             <th>Reason</th>
             <th>Time</th>
+            <th>Status</th>
             <th></th>
           </tr>
         </thead>
@@ -147,6 +148,23 @@
 function today() {
 	return new Date().toLocaleDateString("en-CA");
 }
+
+function pad2(value) {
+	return String(value).padStart(2, "0");
+}
+
+function toLocalDateTimeString(value = new Date()) {
+	const date = value instanceof Date ? value : new Date(value);
+	return [
+		date.getFullYear(),
+		pad2(date.getMonth() + 1),
+		pad2(date.getDate()),
+	].join("-") + "T" + [
+		pad2(date.getHours()),
+		pad2(date.getMinutes()),
+		pad2(date.getSeconds()),
+	].join(":");
+}
 </script>
 
 
@@ -157,15 +175,16 @@ function today() {
  *
  * Implements the DB interface expected by app.js:
  *   DB.add(record)   		→ { ok, id?, error? }
- *   DB.delete(imei)    	→ { ok, error? }
+ *   DB.delete(id)    		→ { ok, error? }
  *   DB.queryByDateRange()  → Record[]
  *
  * Schema
  * ──────
  * Database : "IMEILoggerDB"  (version 2)
  * Store    : "signouts"
- *   keyPath       : "imei"
- *   index "byDate": "date"  (YYYY-MM-DD string, for fast daily queries)
+ *   keyPath       : "id" (auto-increment)
+ *   index "byDate": "date" (local sortable datetime string, used for date-range queries)
+ *   index "byImei": "imei" (non-unique, used to enforce active-record rules)
  */
 
 "use strict";
@@ -176,6 +195,17 @@ const STORE      = "signouts";
 
 /** Cached DB connection promise — opened once, reused everywhere. */
 let _dbPromise = null;
+
+function createSignoutsStore(db) {
+	const store = db.createObjectStore(STORE, {
+		keyPath: "id",
+		autoIncrement: true,
+	});
+
+	store.createIndex("byDate", "date", { unique: false });
+	store.createIndex("byImei", "imei", { unique: false });
+	return store;
+}
 
 /**
  * Opens (or returns the cached) IndexedDB connection.
@@ -189,55 +219,8 @@ function openDB() {
 
 		req.onupgradeneeded = (event) => {
 			const db = /** @type {IDBDatabase} */ (event.target.result);
-			const tx = /** @type {IDBTransaction} */ (event.target.transaction);
-			const old = event.oldVersion;
-
-			// v1 -> v2: preserve existing records while changing primary key to imei
-			if(old < 2) {
-				if(db.objectStoreNames.contains(STORE)) {
-					const oldStore = tx.objectStore(STORE);
-					const getAllReq = oldStore.getAll();
-
-					getAllReq.onsuccess = () => {
-						const oldRecords = getAllReq.result;
-
-						if(!Array.isArray(oldRecords)) {
-							throw new Error("DB migration failed: expected array from getAll()");
-						}
-            
-						db.deleteObjectStore(STORE);
-
-						const newStore = db.createObjectStore(STORE, {
-							keyPath: "imei",
-						});
-
-						newStore.createIndex("byDate", "date", { unique: false });
-
-						for(const rec of oldRecords) {
-							const migrated = {
-								...rec,
-								date: rec.date || (rec.savedAt ? rec.savedAt.slice(0, 10) : today()),
-							};
-
-							// old auto-increment id is no longer valid once imei is the primary key
-							delete migrated.id;
-
-							// only restore valid records
-							if(migrated.imei) {
-								newStore.put(migrated);
-							}
-						}
-					};
-
-					getAllReq.onerror = () => {
-						console.error("[DB migration] Failed to read old records:", getAllReq.error);
-					};
-				} else {
-					const store = db.createObjectStore(STORE, {
-						keyPath: "imei",
-					});
-					store.createIndex("byDate", "date", { unique: false });
-				}
+			if(!db.objectStoreNames.contains(STORE)) {
+				createSignoutsStore(db);
 			}
 		};
 
@@ -270,7 +253,7 @@ const DB = {
 
 	/**
 	 * Persist a new record.
-	 * Automatically stamps a `date` field (YYYY-MM-DD) used by the byDate index.
+	 * Stores the local sortable datetime in `date`.
 	 *
 	 * @param {Omit<import('./app.js').Record, 'id'>} record
 	 * @returns {Promise<{ ok: boolean, id?: number, error?: string }>}
@@ -280,37 +263,58 @@ const DB = {
 			const db    = await openDB();
 			const tx    = db.transaction(STORE, "readwrite");
 			const store = tx.objectStore(STORE);
+			const existing = await promisify(store.index("byImei").getAll(record.imei));
+			const hasActiveRecord = existing.some(entry => !entry?.voided);
 
-			const entry = { ...record, date: today() };
+			if(hasActiveRecord) {
+				tx.abort();
+				return {
+					ok: false,
+					error: `IMEI ${record.imei} already exists.`,
+				};
+			}
 
-			await promisify(store.add(entry));
+			const entry = {
+				...record,
+				voided: false,
+			};
+
+			const id = await promisify(store.add(entry));
 			await new Promise((res, rej) => {
 				tx.oncomplete = res;
 				tx.onerror    = () => rej(tx.error);
 			});
 
-			return { ok: true, id: record.imei };
+			return { ok: true, id };
 		} catch(error) {
 			console.error("[DB.save]", error);
-			const isDupe = error.name === "ConstraintError";
 			return {
 				ok: false,
-				error: isDupe ? `IMEI ${record.imei} already exists.` : (error.message ?? "Failed to save record."),
+				error: error.message ?? "Failed to save record.",
 			};
 		}
 	},
 
 	/**
-	 * @param {string} imei
+	 * @param {string | number} id
 	 * @returns {Promise<{ ok: boolean, error?: string }>}
 	 */
-	async delete(imei) {
+	async delete(id) {
 		try {
 			const db    = await openDB();
 			const tx    = db.transaction(STORE, "readwrite");
 			const store = tx.objectStore(STORE);
+			const existing = await promisify(store.get(Number(id)));
 
-			await promisify(store.delete(imei));
+			if(!existing) {
+				tx.abort();
+				return { ok: false, error: "Record not found." };
+			}
+
+			await promisify(store.put({
+				...existing,
+				voided: true,
+			}));
 			await new Promise((res, rej) => {
 				tx.oncomplete = res;
 				tx.onerror    = () => rej(tx.error);
@@ -339,8 +343,10 @@ const DB = {
 			to = t;
 		}
 
-		const records = await promisify(index.getAll(IDBKeyRange.bound(from, to)));
-		records.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+		const start = `${from}T00:00:00`;
+		const end = `${to}T23:59:59\uffff`;
+		const records = await promisify(index.getAll(IDBKeyRange.bound(start, end)));
+		records.sort((a, b) => b.date.localeCompare(a.date));
 
 		return records;
 		} catch(error) {
@@ -373,13 +379,14 @@ const DB = {
  *   model:    string | null
  *   storage:  number | null
  *   reason:   'Outright' | 'Contract' | 'Online'
- *   savedAt:  string            (ISO timestamp, set at save time)
+ *   date:     string            (ISO timestamp, set at save time)
+ *   voided:   boolean           (soft-delete flag)
  * }
  */
 
 "use strict";
 
-const VERSION = "2.0.1";
+const VERSION = "2.0.2";
 const THEMES     = ["light", "dark", "win98"];
 const THEME_KEY  = "app_theme";
 const LAYOUT_KEY = "app_layout";
@@ -417,7 +424,6 @@ const toastContainer = /** @type {HTMLElement} */ (document.getElementById("toas
 	document.getElementById("filter-to").value = filterFrom;
 	await loadEntries();
 })();
-
 
 function attachListeners() {
 	document.getElementById("filter-apply-btn").addEventListener("click", applyDateFilter);
@@ -505,6 +511,7 @@ async function formSubmit(event) {
 
 	if(result.ok) {
 		entries.push({ ...record, id: result.id });
+		entries.sort((a, b) => b.date.localeCompare(a.date));
 		renderEntries();
 		clearForm();
 		toast("Entry saved.", "success");
@@ -555,7 +562,8 @@ function buildRecord() {
 		model:	 value("model")	 || null,
 		storage: value("storage") ? parseFloat(value("storage")) : null,
 		reason:	 value("reason"),
-		savedAt: new Date().toISOString(),
+		date:	 toLocalDateTimeString(),
+		voided:  false,
 	};
 }
 
@@ -657,7 +665,8 @@ function renderEntries() {
 
 	entries.forEach((rec, idx) => {
 		const tr = document.createElement("tr");
-		tr.dataset.id = rec.imei;
+		tr.dataset.id = String(rec.id);
+		tr.classList.toggle("entry-voided", Boolean(rec.voided));
 		tr.innerHTML = `
 			<td class="mono">${idx + 1}</td>
 			<td class="mono">${rec.tdc}</td>
@@ -666,14 +675,15 @@ function renderEntries() {
 			<td>${rec.model	 ? escHtml(rec.model)  					 : '<span class="text-muted">—</span>'}</td>
 			<td>${rec.storage ? escHtml(String(rec.storage)) + ' GB' : '<span class="text-muted">—</span>'}</td>
 			<td><span class="reason-tag">${escHtml(rec.reason)}</span></td>
-			<td class="mono">${formatTime(rec.savedAt)}</td>
-			<td>
+			<td class="mono">${formatTime(rec.date)}</td>
+			<td><span class="status-tag ${rec.voided ? "status-tag-voided" : "status-tag-active"}">${rec.voided ? "voided" : "active"}</span></td>
+			<td>${rec.voided ? "" : `
 				<button
 					class="btn btn-danger"
-					aria-label="Delete entry"
-					data-id="${escHtml(rec.imei)}"
-				>✕ Delete</button>
-			</td>
+					aria-label="Void entry"
+					data-id="${escHtml(String(rec.id))}"
+				>✕ Void</button>
+			`}</td>
 		`;
 		entriesBody.appendChild(tr);
 	});
@@ -687,15 +697,15 @@ entriesBody.addEventListener("click", async (event) => {
 	const id = btn.dataset.id;
 	if(!id) return;
 
-	const confirmed = confirm("Delete this entry?");
+	const confirmed = confirm("Void this entry?");
 	if(!confirmed) return;
 
 	const result = await DB.delete(id);
 
 	if(result.ok) {
-		entries = entries.filter(r => r.imei !== id);
+		entries = entries.map(r => String(r.id) === String(id) ? { ...r, voided: true } : r);
 		renderEntries();
-		toast("Entry deleted.", "success");
+		toast("Entry voided.", "success");
 	} else {
 		toast(result.error || "Failed to delete entry.", "error");
 	}
