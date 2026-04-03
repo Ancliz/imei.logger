@@ -754,3 +754,127 @@ td.mono {
   padding: 5px 12px;
   font-size: 12px;
 }
+
+.modal {
+  display: none;
+}
+
+.modal.is-open {
+  display: block;
+}
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, #000 58%, transparent);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 20px;
+  z-index: 10000;
+}
+
+.modal-container {
+  width: min(100%, 380px);
+  background: var(--bg-panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  padding: 20px;
+}
+
+.modal-header {
+  margin-bottom: 10px;
+}
+
+.modal-title {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.modal-content {
+  color: var(--text-label);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.modal-footer {
+  margin-top: 15px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.modal-button {
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  font: inherit;
+  transition: all var(--transition);
+}
+
+.modal-button-cancel {
+  background: var(--bg-input);
+  color: var(--text);
+}
+
+.modal-button-cancel:hover {
+  border-color: var(--text-muted);
+}
+
+.modal-button-confirm {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.modal-button-confirm:hover {
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
+}
+
+[data-theme="win98"] .modal-overlay {
+  background: rgba(0, 0, 0, 0.35);
+}
+
+[data-theme="win98"] .modal-container {
+  border-radius: 0;
+  border: 2px solid;
+  box-shadow: var(--w98-raised);
+  padding: 14px;
+}
+
+[data-theme="win98"] .modal-title {
+  font-family: inherit !important;
+  font-size: 11px !important;
+}
+
+[data-theme="win98"] .modal-content {
+  font-size: 11px !important;
+  color: var(--text);
+}
+
+[data-theme="win98"] .modal-footer {
+  margin-top: 12px;
+}
+
+[data-theme="win98"] .modal-button {
+  border-radius: 0;
+  border: none;
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: var(--w98-raised);
+  font-size: 11px !important;
+}
+
+[data-theme="win98"] .modal-button:active {
+  box-shadow: var(--w98-sunken);
+}
+
+[data-theme="win98"] .modal-button-confirm {
+  color: var(--danger);
+}
